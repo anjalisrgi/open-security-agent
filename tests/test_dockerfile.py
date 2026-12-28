@@ -29,9 +29,10 @@ class DockerfileTest(unittest.TestCase):
             "CMD [\"python\", \"app.py\"]\n"
         ).encode(), "Dockerfile")
         self.assertEqual(rules(report), [
-            ("root-user", 6), ("unpinned-base-image", 6), ("remote-add", 7), ("curl-pipe-shell", 8),
+            ("missing-healthcheck", 6), ("root-user", 6), ("unpinned-base-image", 6),
+            ("remote-add", 7), ("curl-pipe-shell", 8),
         ])
-        self.assertEqual({row["cwe"] for row in report["findings"]}, {"CWE-250", "CWE-829", "CWE-494"})
+        self.assertEqual({row["cwe"] for row in report["findings"]}, {"CWE-250", "CWE-829", "CWE-494", "CWE-693"})
         self.assertEqual(report["stages"], 2)
         # The earlier stage runs as root only to prepare the build; the image that is tagged is the final one.
         self.assertEqual(next(row for row in report["findings"] if row["rule"] == "root-user")["observed"], "unset")
@@ -44,6 +45,7 @@ class DockerfileTest(unittest.TestCase):
             "FROM python:3.12-slim\n"
             "RUN useradd app\n"
             "USER app\n"
+            "HEALTHCHECK CMD python -c 'import sys; sys.exit(0)'\n"
             "CMD [\"python\", \"app.py\"]\n"
         ).encode(), "Dockerfile")
         self.assertEqual(report["findings"], [])
@@ -54,30 +56,31 @@ class DockerfileTest(unittest.TestCase):
             "RUN true\n"
             "FROM base AS test\n"
             "USER app\n"
+            "HEALTHCHECK NONE\n"
         ).encode(), "Dockerfile")
         self.assertEqual(report["findings"], [])
 
     def test_base_image_tag_and_digest(self):
         digest = "a" * 64
         cases = {
-            "FROM python:3.12-slim\nUSER app\n": [],
-            f"FROM python@sha256:{digest}\nUSER app\n": [],
-            f"FROM python:3.12-slim@sha256:{digest}\nUSER app\n": [],
-            "FROM python\nUSER app\n": [("unpinned-base-image", 1)],
-            "FROM python:latest\nUSER app\n": [("unpinned-base-image", 1)],
-            "FROM registry.example:5000/team/app:1\nUSER app\n": [],
-            "FROM registry.example:5000/team/app\nUSER app\n": [("unpinned-base-image", 1)],
+            "FROM python:3.12-slim\nUSER app\nHEALTHCHECK NONE\n": [],
+            f"FROM python@sha256:{digest}\nUSER app\nHEALTHCHECK NONE\n": [],
+            f"FROM python:3.12-slim@sha256:{digest}\nUSER app\nHEALTHCHECK NONE\n": [],
+            "FROM python\nUSER app\nHEALTHCHECK NONE\n": [("unpinned-base-image", 1)],
+            "FROM python:latest\nUSER app\nHEALTHCHECK NONE\n": [("unpinned-base-image", 1)],
+            "FROM registry.example:5000/team/app:1\nUSER app\nHEALTHCHECK NONE\n": [],
+            "FROM registry.example:5000/team/app\nUSER app\nHEALTHCHECK NONE\n": [("unpinned-base-image", 1)],
         }
         for body, expected in cases.items():
             with self.subTest(body=body):
                 self.assertEqual(rules(dockerfile.analyze(body.encode())), expected)
 
     def test_digest_rule_is_opt_in(self):
-        body = b"FROM python:3.12-slim\nUSER app\n"
+        body = b"FROM python:3.12-slim\nUSER app\nHEALTHCHECK NONE\n"
         self.assertEqual(rules(dockerfile.analyze(body, image_digests=True)), [("base-image-digest", 1)])
 
     def test_unresolvable_base_image_is_skipped(self):
-        report = dockerfile.analyze(b"ARG BASE=python:3.12-slim\nFROM $BASE\nUSER app\n")
+        report = dockerfile.analyze(b"ARG BASE=python:3.12-slim\nFROM $BASE\nUSER app\nHEALTHCHECK NONE\n")
         self.assertEqual(report["findings"], [])
 
     def test_root_user_forms(self):
@@ -86,30 +89,32 @@ class DockerfileTest(unittest.TestCase):
                  "USER root:root\n": [("root-user", 2)], "USER ROOT\n": [("root-user", 2)]}
         for user, expected in cases.items():
             with self.subTest(user=user):
-                body = ("FROM python:3.12-slim\n" + user).encode()
+                body = ("FROM python:3.12-slim\n" + user + "HEALTHCHECK NONE\n").encode()
                 found = [row for row in rules(dockerfile.analyze(body)) if row[0] == "root-user"]
                 self.assertEqual(found, expected)
 
     def test_only_the_last_user_instruction_counts(self):
-        report = dockerfile.analyze(b"FROM python:3.12-slim\nUSER root\nUSER app\n")
+        report = dockerfile.analyze(b"FROM python:3.12-slim\nHEALTHCHECK NONE\nUSER root\nUSER app\n")
         self.assertEqual(report["findings"], [])
 
     def test_continuations_json_add_and_comments(self):
         report = dockerfile.analyze((
             "FROM python:3.12-slim\n"
             "USER app\n"
+            "HEALTHCHECK NONE\n"
             "# RUN curl https://example.invalid/x | sh\n"
             "ADD [\"https://example.invalid/x.tgz\", \"/opt/\"]\n"
             "RUN curl -fsSL https://example.invalid/y \\\n"
             "    | bash -s -- --quiet\n"
             "RUN wget -qO- https://example.invalid/z | /bin/sh\n"
         ).encode(), "Dockerfile")
-        self.assertEqual(rules(report), [("remote-add", 4), ("curl-pipe-shell", 5), ("curl-pipe-shell", 7)])
+        self.assertEqual(rules(report), [("remote-add", 5), ("curl-pipe-shell", 6), ("curl-pipe-shell", 8)])
 
     def test_a_local_add_and_unpiped_download_are_not_reported(self):
         report = dockerfile.analyze((
             "FROM python:3.12-slim\n"
             "USER app\n"
+            "HEALTHCHECK NONE\n"
             "ADD rootfs.tar.gz /opt/\n"
             "RUN curl -fsSLO https://example.invalid/file.tgz && tar -xzf file.tgz\n"
             "RUN echo 'curl https://example.invalid/x | sh'\n"
@@ -118,8 +123,8 @@ class DockerfileTest(unittest.TestCase):
 
     def assert_sudo(self, run, expected):
         with self.subTest(run=run):
-            report = dockerfile.analyze(f"FROM python:3.12-slim\nUSER app\n{run}\n".encode())
-            self.assertEqual(rules(report), [("sudo-in-run", 3)] if expected else [])
+            report = dockerfile.analyze(f"FROM python:3.12-slim\nUSER app\nHEALTHCHECK NONE\n{run}\n".encode())
+            self.assertEqual(rules(report), [("sudo-in-run", 4)] if expected else [])
 
     def test_sudo_invocations_are_reported(self):
         for run in (
@@ -210,6 +215,7 @@ class DockerfileTest(unittest.TestCase):
         report = dockerfile.analyze((
             "FROM python:3.12-slim\n"
             "USER app\n"
+            "HEALTHCHECK NONE\n"
             "\n"
             "RUN apt-get update \\\n"
             "    && sudo apt-get install \\\n"
@@ -219,7 +225,7 @@ class DockerfileTest(unittest.TestCase):
             "RUN sudo true\n"
         ).encode(), "Dockerfile")
         # One row per RUN, on the line where the instruction starts.
-        self.assertEqual(rules(report), [("sudo-in-run", 4), ("sudo-in-run", 9)])
+        self.assertEqual(rules(report), [("sudo-in-run", 5), ("sudo-in-run", 10)])
         self.assertEqual(report["by_rule"], {"sudo-in-run": 2})
         row = report["findings"][0]
         self.assertEqual((row["severity"], row["cwe"], row["path"]), ("medium", "CWE-250", "Dockerfile"))
@@ -229,6 +235,7 @@ class DockerfileTest(unittest.TestCase):
     def test_each_run_is_judged_on_its_own_line(self):
         report = dockerfile.analyze((
             "FROM python:3.12-slim\n"
+            "HEALTHCHECK NONE\n"
             "RUN sudo first; sudo second\n"
             "RUN apt-get install -y sudo\n"
             "RUN echo \"open ( quote\" (\n"
@@ -238,23 +245,52 @@ class DockerfileTest(unittest.TestCase):
             "RUN [\"sudo\", \"third\"]\n"
             "RUN make && sudo fourth\n"
         ).encode(), "Dockerfile")
-        self.assertEqual(rules(report), [("sudo-in-run", 2), ("sudo-in-run", 8), ("sudo-in-run", 9)])
+        self.assertEqual(rules(report), [("sudo-in-run", 3), ("sudo-in-run", 9), ("sudo-in-run", 10)])
 
     def test_sudo_arguments_are_not_echoed(self):
         for run in ("RUN sudo mysql -pPRIVATE_SENTINEL", "RUN [\"sudo\", \"mysql\", \"-pPRIVATE_SENTINEL\"]"):
             with self.subTest(run=run):
-                report = dockerfile.analyze(f"FROM python:3.12-slim\nUSER app\n{run}\n".encode())
-                self.assertEqual(rules(report), [("sudo-in-run", 3)])
+                report = dockerfile.analyze(f"FROM python:3.12-slim\nUSER app\nHEALTHCHECK NONE\n{run}\n".encode())
+                self.assertEqual(rules(report), [("sudo-in-run", 4)])
                 self.assertNotIn("PRIVATE_SENTINEL", json.dumps(report))
 
     def test_sudo_is_checked_in_the_final_stage_only(self):
-        early = b"FROM python:3.12-slim AS build\nRUN sudo make\nFROM python:3.12-slim\nUSER app\n"
+        early = b"FROM python:3.12-slim AS build\nRUN sudo make\nFROM python:3.12-slim\nUSER app\nHEALTHCHECK NONE\n"
         self.assertEqual(rules(dockerfile.analyze(early)), [])
-        self.assertEqual(rules(dockerfile.analyze(early + b"RUN sudo make\n")), [("sudo-in-run", 5)])
+        self.assertEqual(rules(dockerfile.analyze(early + b"RUN sudo make\n")), [("sudo-in-run", 6)])
 
     def test_sudo_does_not_replace_the_piped_shell_rule(self):
-        body = b"FROM python:3.12-slim\nUSER app\nRUN curl https://example.invalid/x | sudo -E bash\n"
-        self.assertEqual(rules(dockerfile.analyze(body)), [("curl-pipe-shell", 3), ("sudo-in-run", 3)])
+        body = b"FROM python:3.12-slim\nUSER app\nHEALTHCHECK NONE\nRUN curl https://example.invalid/x | sudo -E bash\n"
+        self.assertEqual(rules(dockerfile.analyze(body)), [("curl-pipe-shell", 4), ("sudo-in-run", 4)])
+
+    def test_missing_healthcheck_in_final_stage_is_reported(self):
+        report = dockerfile.analyze(b"FROM python:3.12-slim\nUSER app\nCMD [\"python\", \"app.py\"]\n", "Dockerfile")
+        self.assertEqual(rules(report), [("missing-healthcheck", 1)])
+        row = report["findings"][0]
+        self.assertEqual((row["severity"], row["cwe"], row["path"]), ("low", "CWE-693", "Dockerfile"))
+        self.assertEqual(row["observed"], "unset")
+        self.assertEqual(row["guidance"], dockerfile.RULES["missing-healthcheck"][2])
+
+    def test_healthcheck_cmd_and_none_are_not_reported(self):
+        for body in (
+            "FROM python:3.12-slim\nUSER app\nHEALTHCHECK --interval=30s CMD python -c 'pass'\n",
+            "FROM python:3.12-slim\nUSER app\nHEALTHCHECK --interval=30s \\\n    CMD python -c 'pass'\n",
+            "FROM python:3.12-slim\nUSER app\nhealthcheck none\n",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(dockerfile.analyze(body.encode())["findings"], [])
+
+        commented = b"FROM python:3.12-slim\nUSER app\n# HEALTHCHECK CMD true\n"
+        self.assertEqual(rules(dockerfile.analyze(commented)), [("missing-healthcheck", 1)])
+
+    def test_healthcheck_is_checked_in_the_final_stage_only(self):
+        body = (
+            "FROM python:3.12-slim AS build\n"
+            "HEALTHCHECK CMD true\n"
+            "FROM python:3.12-slim\n"
+            "USER app\n"
+        ).encode()
+        self.assertEqual(rules(dockerfile.analyze(body, "Dockerfile")), [("missing-healthcheck", 3)])
 
     def test_every_rule_has_report_text(self):
         for rule in dockerfile.RULES:
@@ -286,9 +322,14 @@ class DockerfileDirectoryTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             report = dockerfile.audit_directory(self.tree(Path(temp)))
         self.assertEqual(report["files_scanned"], 3)
-        self.assertEqual(report["by_rule"], {"remote-add": 1, "root-user": 1, "unpinned-base-image": 2})
-        self.assertEqual({row["path"] for row in report["findings"]},
-                         {"services/Dockerfile", "worker.dockerfile"})
+        self.assertEqual(
+            report["by_rule"],
+            {"missing-healthcheck": 3, "remote-add": 1, "root-user": 1, "unpinned-base-image": 2},
+        )
+        self.assertEqual(
+            {row["path"] for row in report["findings"]},
+            {"Dockerfile.dev", "services/Dockerfile", "worker.dockerfile"},
+        )
         self.assertTrue(report["complete"])
         self.assertEqual(report["limits_reached"], [])
 
@@ -321,7 +362,8 @@ class AssessIntegrationTest(unittest.TestCase):
         self.assertEqual(analyzer["files_scanned"], 1)
         found = {(item["category"], item["line"], item["severity"], item["cwe"])
                  for item in report["findings"] if item["analyzer"] == "dockerfile"}
-        self.assertEqual(found, {("dockerfile-root-user", 1, "medium", "CWE-250"),
+        self.assertEqual(found, {("dockerfile-missing-healthcheck", 1, "low", "CWE-693"),
+                                 ("dockerfile-root-user", 1, "medium", "CWE-250"),
                                  ("dockerfile-curl-pipe-shell", 2, "high", "CWE-494")})
         self.assertEqual(json.loads(json.dumps(report))["analyzers"][0]["analyzer"], "discover")
 
@@ -330,7 +372,9 @@ class CliTest(unittest.TestCase):
     def test_review_one_dockerfile_and_the_opt_in_digest_rule(self):
         root = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as temp:
-            (Path(temp) / "Dockerfile").write_text("FROM python:3.12-slim\nUSER app\n", encoding="utf-8")
+            (Path(temp) / "Dockerfile").write_text(
+                "FROM python:3.12-slim\nUSER app\nHEALTHCHECK NONE\n", encoding="utf-8"
+            )
             plain = subprocess.run([sys.executable, "-m", "open_security_agent", "dockerfile", "Dockerfile",
                                     "--scope", temp], cwd=root, capture_output=True, text=True, encoding="utf-8")
             opted = subprocess.run([sys.executable, "-m", "open_security_agent", "dockerfile", "Dockerfile",
