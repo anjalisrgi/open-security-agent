@@ -238,10 +238,17 @@ class ComposeAndRuntimeTest(unittest.TestCase):
         self.assertNotIn("abc123secrettoken", json.dumps(report))
 
     def test_end_of_life_runtime_in_final_stage(self):
-        report = dockerfile.analyze(b"FROM node:20-alpine AS b\nFROM node:20-alpine\nUSER node\n", "Dockerfile", as_of="2026-12-09")
+        report = dockerfile.analyze(
+            b"FROM node:20-alpine AS b\nFROM node:20-alpine\nUSER node\nHEALTHCHECK NONE\n",
+            "Dockerfile",
+            as_of="2026-12-09",
+        )
         self.assertEqual([(f["rule"], f["line"]) for f in report["findings"]], [("eol-runtime", 2)])
-        self.assertEqual(dockerfile.analyze(b"FROM python:3.13-slim\nUSER 1000\n", as_of="2026-12-09")["findings"], [])
-        soon = dockerfile.analyze(b"FROM python:3.10-slim\nUSER 1000\n", as_of="2026-08-01")["findings"]
+        self.assertEqual(
+            dockerfile.analyze(b"FROM python:3.13-slim\nUSER 1000\nHEALTHCHECK NONE\n", as_of="2026-12-09")["findings"],
+            [],
+        )
+        soon = dockerfile.analyze(b"FROM python:3.10-slim\nUSER 1000\nHEALTHCHECK NONE\n", as_of="2026-08-01")["findings"]
         self.assertEqual([f["rule"] for f in soon], ["eol-runtime-soon"])
 
 

@@ -316,6 +316,11 @@ CATALOG = {
          "Plan the move to a supported release before the end-of-life date."),
         ("Suporte do runtime acabando", "O runtime da imagem final chega ao fim de vida oficial em até 120 dias.",
          "Planeje a troca para uma versão com suporte antes da data de fim de vida.")),
+    "dockerfile-missing-healthcheck": (
+        ("No HEALTHCHECK in final stage", "The final image stage has no HEALTHCHECK instruction, so container runtimes cannot verify process health automatically.",
+         "Declare a HEALTHCHECK instruction in the final stage, or set HEALTHCHECK NONE if intentionally disabled."),
+        ("Sem HEALTHCHECK no estágio final", "O estágio final da imagem não declara HEALTHCHECK, impedindo o runtime de verificar a saúde do processo.",
+         "Declare uma instrução HEALTHCHECK no estágio final, ou defina HEALTHCHECK NONE se desativado intencionalmente.")),
     "compose-privileged-container": (
         ("Privileged container", "privileged: true gives the container almost every power of the host.",
          "Remove privileged and add only the capabilities the service needs."),

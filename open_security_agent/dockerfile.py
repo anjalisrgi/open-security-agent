@@ -43,6 +43,8 @@ RULES = {
                     "move to a supported release."),
     "eol-runtime-soon": ("low", "CWE-1104",
                          "The runtime in the final image reaches its upstream end of life within 120 days; plan the upgrade."),
+    "missing-healthcheck": ("low", "CWE-693",
+                            "Declare a HEALTHCHECK instruction in the final stage (or HEALTHCHECK NONE if intentionally disabled)."),
 }
 # Upstream end-of-life dates (release schedules of each project), as known when this table was written.
 # A runtime missing from the table is not judged. Go supports the two newest minor releases.
@@ -285,6 +287,13 @@ def _check_user(findings, path, stage):
         findings.append(_finding("root-user", path, user_line, user))
 
 
+def _check_healthcheck(findings, path, stage):
+    for instruction, _, _ in stage["instructions"]:
+        if instruction == "HEALTHCHECK":
+            return
+    findings.append(_finding("missing-healthcheck", path, stage["line"], "unset"))
+
+
 def analyze(raw, path=None, *, image_digests=False, as_of=None):
     """Check one Dockerfile's final stage."""
     if len(raw) > MAX_BYTES:
@@ -307,6 +316,7 @@ def analyze(raw, path=None, *, image_digests=False, as_of=None):
         _check_from(findings, path, final, aliases, image_digests)
         _check_eol(findings, path, final, as_of)
         _check_user(findings, path, final)
+        _check_healthcheck(findings, path, final)
         for instruction, argument, line in final["instructions"]:
             if instruction == "ADD":
                 source = _add_source(argument)
