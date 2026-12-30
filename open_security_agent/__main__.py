@@ -19,7 +19,7 @@ from .bandit import triage_bandit
 from . import dockerfile
 from .review import PROFILES, audit, audit_cluster, compare, retest_cluster_manifests, retest_manifests
 from .replay import demo as replay_demo
-from .sarif import triage
+from .sarif import assessment_to_sarif, triage
 
 
 def database():
@@ -234,6 +234,7 @@ def main():
     asm.add_argument("--libraries", action="append", default=[], metavar="NAME,NAME", help="data libraries the project uses, comma separated; `name=family` for an in-house one (family: document-db, sql, other-datastore). Also read from `.osa.toml` [stack] libraries")
     asm.add_argument("--local-dev", action="append", default=[], metavar="GLOB,GLOB", help="Compose files that only run on developer machines, as repository-relative globs. Their secret and port findings stay listed at low. Also read from `.osa.toml` [context] local_development")
     asm.add_argument("--no-pdf", action="store_true", help="skip the PDF copies of the findings report and the plan")
+    asm.add_argument("--sarif", type=Path, help="also write findings as a SARIF 2.1.0 report for GitHub Code Scanning")
     asm.add_argument("--include-ignored", action="store_true",
                      help="also analyze paths the repository's .gitignore excludes (default: list them as local-only)")
     asm.add_argument("--max-skill-file-kb", type=int, help=f"largest agent skill file to read, in KB (default {assess.LIMITS['max_skill_file_kb']})")
@@ -528,6 +529,9 @@ def main():
         scope, out = args.scope.resolve(), args.out.resolve()
         if out == scope or scope in out.parents:
             parser.error("--out must be outside --scope, or later assessments would read their own reports")
+        sarif_path = args.sarif.resolve() if args.sarif is not None else None
+        if sarif_path is not None and (sarif_path == scope or scope in sarif_path.parents):
+            parser.error("--sarif must be outside --scope, or later assessments would read their own reports")
         exports = []
         for spec in args.scanner:
             tool, sep, path = spec.partition("=")
@@ -553,6 +557,9 @@ def main():
         _write(out / "findings-report.html", html_reports.findings_report(report, args.lang))
         plan_text = remediation.plan_markdown(report, args.lang)
         _write(out / "remediation-plan.md", plan_text)
+        if sarif_path is not None:
+            sarif_path.parent.mkdir(parents=True, exist_ok=True)
+            _write(sarif_path, json.dumps(assessment_to_sarif(report), indent=2, ensure_ascii=False))
         if not args.no_pdf:
             _write_pdf(out / "findings-report.pdf", pdf_reports.findings_pdf(report, args.lang))
             _write_pdf(out / "remediation-plan.pdf", pdf.from_markdown(plan_text))
@@ -562,6 +569,7 @@ def main():
                   "fixes in the affected analyzers cannot be confirmed later.", file=sys.stderr)
         data = {"assessment": str(out / "assessment.json"), "report": str(out / "findings-report.html"),
                 "plan": str(out / "remediation-plan.md"),
+                **({"sarif": str(sarif_path)} if sarif_path is not None else {}),
                 **({} if args.no_pdf else {"pdf": [str(out / "findings-report.pdf"), str(out / "remediation-plan.pdf")]}),
                 "target": report["target"],
                 "complete": report["complete"], "limits_reached": report["limits_reached"],
